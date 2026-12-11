@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wanderlight</title>
+<meta name="claude:search" content="Wanderlight is an infinite, procedurally generated first-person walking simulator rendered with a raymarched shader. You wander through lakes, rivers, forests, fields and mountains under drifting clouds, volumetric mist, light shafts and rippling water, with a slow day cycle. Calm, atmospheric exploration game in the spirit of a walking sim.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#0b0d12;--fg:#f2ece4;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b0d12;--fg:#f2ece4}}
+:root[data-theme="dark"]{--bg:#0b0d12;--fg:#f2ece4}
+html,body{height:100%;margin:0;background:var(--bg);overflow:hidden;font-family:Georgia,'Times New Roman',serif;color:var(--fg)}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#hint{position:fixed;left:0;right:0;bottom:9%;text-align:center;pointer-events:none;transition:opacity 1.5s;text-shadow:0 1px 12px rgba(0,0,0,.6);padding:0 16px}
+#hint h1{font-weight:400;letter-spacing:.4em;font-size:clamp(22px,4vw,40px);margin:0 0 .5em}
+#hint p{margin:0;font-size:14px;opacity:.85;letter-spacing:.06em}
+#gb{position:fixed;top:max(12px,env(safe-area-inset-top));right:12px;width:40px;height:40px;border-radius:50%;border:1px solid rgba(255,255,255,.3);background:rgba(10,12,18,.55);color:var(--fg);font-size:20px;cursor:pointer;backdrop-filter:blur(6px);z-index:3}
+#pn{position:fixed;top:0;right:0;bottom:0;width:min(320px,88vw);box-sizing:border-box;padding:calc(env(safe-area-inset-top,0px) + 60px) 18px 18px;background:rgba(10,12,18,.84);backdrop-filter:blur(10px);overflow:auto;z-index:2;font:14px system-ui,sans-serif}
+#pn[hidden]{display:none}
+#pn h2{font:400 15px Georgia,serif;letter-spacing:.3em;text-transform:uppercase;margin:0 0 12px}
+#pn label{display:flex;justify-content:space-between;align-items:center;padding:8px 0;gap:10px}
+#pn select,#pn button{background:rgba(255,255,255,.1);color:var(--fg);border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:5px 8px;font:inherit}
+#pn option{color:#111}
+.pr{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.pr button{cursor:pointer}.pr button.on{background:#e8d9b8;color:#111}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint"><h1>WANDERLIGHT</h1><p id="ht">Click to wander · WASD move · Shift run · T time of day · M sound</p></div>
+<button id="gb" aria-label="Settings">⚙</button><div id="pn" hidden></div>
+<script id="fs" type="x-shader/x-fragment">
+#version 300 es
+precision highp float;
+precision highp int;
+uniform vec2 uRes,uAng;
+uniform vec3 uPos,uSun;
+uniform float uTime,uWade,uFar,uFogN,uWQ,uTR,uGr,uSh,uCl;
+out vec4 O;
+float hsh(ivec2 c){uint x=uint(c.x)*1597334673u^uint(c.y)*3812015801u;x^=x>>15;x*=2246822519u;x^=x>>13;x*=3266489917u;x^=x>>16;return float(x>>8)/16777216.0;}
+float noise(vec2 p){vec2 i=floor(p),f=p-i;f=f*f*(3.-2.*f);ivec2 c=ivec2(i);
+ return mix(mix(hsh(c),hsh(c+ivec2(1,0)),f.x),mix(hsh(c+ivec2(0,1)),hsh(c+ivec2(1,1)),f.x),f.y);}
+const mat2 RM=mat2(.8,.6,-.6,.8);
+float fbm(vec2 p,int n){float s=0.,a=.5;for(int i=0;i<n;i++){s+=a*noise(p);p=RM*p*2.03+17.1;a*=.5;}return s/(1.-pow(.5,float(n)));}
+float H(vec2 p,int lv){
+ float base=fbm(p*.0024,max(4-lv,1));
+ float low=(base-.43)*60.+fbm(p*.02,max(3-lv,1))*3.-1.5;
+ float m=smoothstep(.47,.62,fbm(p*.0008+vec2(5.2,1.3),max(3-lv,1)));
+ float rv=abs(fbm(p*.0022+vec2(3.7,8.1),max(2-lv,1))-.5);
+ float river=(1.-smoothstep(0.,.014,rv))*(1.-m);
+ low=mix(low,min(low,-1.),river);
+ float r=1.-abs(2.*fbm(p*.0035+9.1,max(5-lv,2))-1.);
+ float j=1.-abs(2.*fbm(p*.012+4.3,max(3-lv,1))-1.);
+ return low+m*(pow(r,1.3)*165.+20.+pow(j,3.)*38.*r);}
+float FD(vec2 q,float h){return smoothstep(.5,.62,fbm(q*.004+vec2(31.,7.),3))*smoothstep(1.,2.5,h)*(1.-smoothstep(30.,45.,h));}
+vec3 sunC(){return mix(vec3(1.,.4,.14),vec3(1.,.9,.78),smoothstep(.04,.4,uSun.y))*1.6;}
+vec3 horC(){return mix(vec3(.9,.48,.32),vec3(.64,.78,.93),smoothstep(.03,.5,uSun.y));}
+vec3 zenC(){return mix(vec3(.1,.13,.32),vec3(.13,.36,.78),smoothstep(.02,.45,uSun.y));}
+vec3 sky(vec3 rd){
+ vec3 sc=sunC();float y=max(rd.y,0.),s=max(dot(rd,uSun),0.);
+ vec3 c=mix(horC(),zenC(),pow(y,.5));
+ c+=sc*(pow(s,5.)*.18+pow(s,40.)*.35);
+ c+=sc*smoothstep(.9994,.9998,s)*6.;
+ if(rd.y>0.&&uCl>0.){vec2 u=rd.xz/(rd.y+.15)*1.1+vec2(uTime*.012,0.);
+  float cl=smoothstep(.48,.8,fbm(u,4))*smoothstep(0.,.2,rd.y);
+  vec3 cc=mix(zenC()*.5+.45,sc*.7+.5,.35+.65*pow(s,3.));
+  c=mix(c,cc*(1.-.25*cl),cl*.85);}
+ return c;}
+float tmarch(vec3 ro,vec3 rd,float tmax,int steps){
+ float t=.3,lt=.3;
+ for(int i=0;i<steps;i++){vec3 p=ro+rd*t;int lv=int(clamp(t/70.,0.,3.));float d=p.y-H(p.xz,lv);
+  if(d<.0015*t){float lo=lt,hi=t;for(int j=0;j<5;j++){float md=.5*(lo+hi);vec3 q=ro+rd*md;if(q.y-H(q.xz,lv)<0.)hi=md;else lo=md;}return hi;}
+  lt=t;t+=max(.55*d,.06*t);if(t>tmax)return -1.;}
+ return -1.;}
+vec3 nor(vec3 p,float t){int lv=int(clamp(t/70.,0.,3.));float e=max(.04,.0007*t);float h=H(p.xz,lv);
+ return normalize(vec3(h-H(p.xz+vec2(e,0.),lv),e,h-H(p.xz+vec2(0.,e),lv)));}
+float shadow(vec3 p,vec3 sd){float s=1.,t=2.;
+ for(int i=0;i<16;i++){vec3 q=p+sd*t;float d=q.y-H(q.xz,2);s=min(s,10.*d/t);t+=clamp(d,1.5,60.)*.8;if(s<.02||t>500.)break;}
+ return smoothstep(0.,1.,s);}
+vec3 albedo(vec3 p,vec3 n,out float fo){
+ vec2 q=p.xz;float h=p.y,sl=1.-n.y;
+ float nz=noise(q*.2)*.6+noise(q*1.3)*.4;
+ vec3 g=mix(vec3(.15,.30,.07),vec3(.34,.40,.11),noise(q*.012+3.))*(.85+.3*nz);
+ float fl=smoothstep(.56,.64,noise(q*.007+40.));
+ g=mix(g,vec3(.62,.5,.16),fl*.8*(1.-smoothstep(2.,10.,h)));
+ fo=FD(q,h)*(1.-smoothstep(.2,.45,sl));
+ g=mix(g,vec3(.05,.12,.05)*(.6+.8*nz),fo*.9);
+ vec3 rk=mix(vec3(.28,.25,.23),vec3(.46,.43,.4),nz);
+ vec3 c=mix(g,rk,smoothstep(.2,.4,sl+smoothstep(30.,80.,h)*.3));
+ c=mix(c,vec3(.93,.95,1.),smoothstep(70.,110.,h+nz*16.)*smoothstep(.15,.5,n.y));
+ return mix(c,vec3(.78,.68,.48)*(.9+.2*nz),1.-smoothstep(.2,1.7,h));}
+vec3 shadeT(vec3 p,vec3 n,bool sh){
+ float fo;vec3 al=albedo(p,n,fo);
+ if(uGr>0.&&sh){float dd=length(p-uPos),k=1.-clamp(dd/45.,0.,1.);
+  float gm=smoothstep(.75,.9,n.y)*(1.-fo)*smoothstep(1.5,3.,p.y)*(1.-smoothstep(25.,40.,p.y));
+  float sw=noise(p.xz*38.),wd=noise(p.xz*.3+vec2(uTime*.7,0.));
+  al*=1.+gm*(k*.5*(sw-.5)+.16*(wd-.5));
+  vec2 fq=p.xz*1.2;ivec2 fi=ivec2(floor(fq));float fh=hsh(fi);
+  if(fh>.86){vec2 lc=fract(fq)-.5-(vec2(hsh(fi+ivec2(5,9)),hsh(fi+ivec2(9,5)))-.5)*.5;
+   vec3 fcl=fh>.97?vec3(.95,.9,.3):fh>.92?vec3(.92,.92,.96):vec3(.75,.35,.85);
+   al=mix(al,fcl,gm*k*(1.-smoothstep(.1,.22,length(lc))));}}
+ float dif=max(dot(n,uSun),0.);
+ if(sh&&uSh>0.&&dif>0.)dif*=shadow(p+n*.1,uSun);
+ vec3 amb=mix(horC()*.35,zenC()*.7+.15,n.y*.5+.5)*.6;
+ return al*(sunC()*dif+amb);}
+float tf(vec3 p,vec2 c,float gy,float R,float Ht){float u=(p.y-gy-1.3)/Ht,d=length(p.xz-c);float tk=(p.y>gy-.6&&p.y<gy+(R<0.?3.:1.6))?d-.32:1.;
+ if(R<0.)return min(tk,length(vec2(d,(p.y-gy-Ht*.45-1.)*1.2))+R*1.3);
+ if(u<0.||u>1.)return tk;
+ return min(tk,d-R*(1.-u)*(.55+.45*(1.-fract(u*4.))));}
+float trees(vec3 ro,vec3 rd,float tmax,out vec3 tn,out float tu,out float th){
+ tn=vec3(0.,1.,0.);tu=0.;th=0.;
+ const float CS=7.;
+ vec2 r2=vec2(abs(rd.x)<1e-4?1e-4:rd.x,abs(rd.z)<1e-4?1e-4:rd.z);
+ vec2 cell=floor(ro.xz/CS);
+ vec2 tm=((cell+step(0.,r2))*CS-ro.xz)/r2,td=CS/abs(r2),sg=sign(r2);
+ float a=dot(rd.xz,rd.xz);
+ if(a<1e-3)return -1.;
+ for(int i=0;i<30;i++){
+  ivec2 ic=ivec2(cell);
+  float hr=hsh(ic);
+  vec2 c=(cell+.5+(vec2(hsh(ic+ivec2(7,3)),hsh(ic+ivec2(19,11)))-.5)*.34)*CS;
+  if(hr<smoothstep(.5,.62,fbm(c*.004+vec2(31.,7.),3))*.9+.05){
+   float R=1.5+hsh(ic+ivec2(3,29))*.9;bool bl=hsh(ic+ivec2(13,17))>.6;if(bl)R=-(1.2+(R-1.5)*.6);float RA=abs(R)*(bl?1.35:1.);
+   vec2 oc=ro.xz-c;float b=dot(oc,rd.xz),disc=b*b-a*(dot(oc,oc)-RA*RA);
+   if(disc>0.){
+    float sq=sqrt(disc),t0=max((-b-sq)/a,0.),t1=min((-b+sq)/a,tmax);
+    if(t1>t0){
+     float gy=H(c,1);
+     if(gy>1.6&&gy<38.){
+      float Ht=6.+hsh(ic+ivec2(5,41))*6.,dt=(t1-t0)/16.;
+      for(int k=0;k<16;k++){
+       float tk=t0+dt*(float(k)+1.);
+       if(tf(ro+rd*tk,c,gy,R,Ht)<0.){
+        float lo=tk-dt,hi=tk;
+        for(int j=0;j<3;j++){float md=.5*(lo+hi);if(tf(ro+rd*md,c,gy,R,Ht)<0.)hi=md;else lo=md;}
+        vec3 p=ro+rd*hi;tn=normalize(vec3(p.x-c.x,.6,p.z-c.y));tu=clamp((p.y-gy-1.3)/Ht,-1.,1.);th=bl?1.+hr:hr;
+        return hi;}}}}}}
+  if(min(tm.x,tm.y)>tmax)break;
+  if(tm.x<tm.y){cell.x+=sg.x;tm.x+=td.x;}else{cell.y+=sg.y;tm.y+=td.y;}
+ }
+ return -1.;}
+float wave(vec2 w){float t=uTime;return noise(w*.8+vec2(t*.3,t*.18))*.55+noise(w*2.1-vec2(t*.45,-t*.25))*.28+noise(w*5.3+vec2(-t*.7,t*.55))*.12;}
+vec3 waterCol(vec3 ro,vec3 rd,float t){
+ vec3 p=ro+rd*t;vec2 w=p.xz;
+ float fd=1./(1.+t*.015),e=.07,h0=uWQ>0.?wave(w):.5;
+ vec2 g=uWQ>0.?vec2(wave(w+vec2(e,0.))-h0,wave(w+vec2(0.,e))-h0)/e:vec2(0.);
+ vec2 dr=w-uPos.xz;float r=length(dr);
+ vec2 gR=dr/max(r,.01)*cos(r*7.-uTime*4.)*.56*exp(-r*.5)*uWade;
+ vec3 n=normalize(vec3(-g.x*.55*fd-gR.x*.35,1.,-g.y*.55*fd-gR.y*.35));
+ vec3 rr=reflect(rd,n);rr.y=abs(rr.y)+.001;
+ float fr=.02+.98*pow(1.-clamp(dot(-rd,n),0.,1.),5.);
+ vec3 rc;float tr=uWQ>1.?tmarch(p+vec3(0.,.05,0.),rr,uFar,80):-1.;
+ if(tr>0.){vec3 q=p+rr*tr;rc=shadeT(q,nor(q,tr),false);rc=mix(rc,horC()*.9,1.-exp(-tr*.004));}else rc=sky(rr);
+ float d=max(-H(w,1),0.);float fo;
+ vec3 light=(.4+.5*smoothstep(0.,.4,uSun.y))*mix(horC(),vec3(1.),.5);
+ vec3 bc=albedo(vec3(w.x,-d,w.y),vec3(0.,1.,0.),fo)*light;
+ vec3 T=exp(-d*vec3(.8,.3,.22));
+ vec3 deep=vec3(.015,.09,.13)*(.4+zenC()*1.2);
+ vec3 col=mix(bc*T+deep*(1.-T),rc,fr);
+ col+=sunC()*pow(max(dot(rr,uSun),0.),120.)*3.*(.5+h0);
+ float fm=(1.-smoothstep(0.,.5,d))*(.4+.6*noise(w*2.5-uTime*.4));
+ return mix(col,vec3(.9)*light,fm*.5);}
+vec3 fog(vec3 col,vec3 ro,vec3 rd,float dist,float dith){
+ if(uFogN<1.){float a=1.-exp(-min(dist,800.)*.0035);return mix(col,horC()*.9+sunC()*.1*pow(max(dot(rd,uSun),0.),6.),a);}
+ int N=int(uFogN);float L=min(dist,800.),T=1.,tp=0.;vec3 S=vec3(0.);
+ float cs=max(dot(rd,uSun),0.),ph=.3+3.*pow(cs,6.);vec3 sc=sunC(),hc=horC()*.9;
+ for(int i=0;i<N;i++){
+  float tn=L*pow(float(i+1)/float(N),1.8);
+  vec3 p=ro+rd*mix(tp,tn,dith);float hy=max(p.y,0.);
+  float mist=smoothstep(.4,.8,noise(p.xz*.012+vec2(uTime*.02,0.)));
+  float sig=.0028*exp(-hy*.028)+.010*mist*exp(-hy*.22);
+  float vis=smoothstep(-6.,6.,(p.y+uSun.y*90.)-H(p.xz+uSun.xz*90.,3));
+  float a=1.-exp(-sig*(tn-tp));
+  S+=T*a*(hc*.75+sc*vis*ph*.55);T*=1.-a;tp=tn;}
+ return col*T+S;}
+void main(){
+ vec2 uv=(gl_FragCoord.xy-.5*uRes)/uRes.y;
+ float cy=cos(uAng.x),sy=sin(uAng.x),cp=cos(uAng.y),sp=sin(uAng.y);
+ vec3 fw=vec3(sy*cp,sp,cy*cp),rt=vec3(-cy,0.,sy),up=cross(rt,fw);
+ vec3 rd=normalize(uv.x*rt+uv.y*up+.85*fw),ro=uPos;
+ float dith=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+ float FAR=uFar;
+ float tw=rd.y<-1e-4?-ro.y/rd.y:1e9;
+ float tmax=min(min(tw,FAR),rd.y>1e-4?(260.-ro.y)/rd.y:FAR);
+ float tt=tmarch(ro,rd,tmax,150);
+ float ttm=min(tt>0.?tt:tmax,uTR);
+ if(rd.y>1e-4)ttm=min(ttm,(62.-ro.y)/rd.y);
+ vec3 tn;float tu,th,tr=-1.;
+ if(ttm>0.&&uTR>1.)tr=trees(ro,rd,ttm,tn,tu,th);
+ vec3 col;float dist;
+ if(tr>0.){
+  float tc=max(tu,0.);
+  vec3 base=tu<0.?vec3(.17,.1,.06):th>1.?mix(vec3(.08,.22,.05),vec3(.22,.36,.08),tc)*(.75+.6*fract(th*9.)):mix(vec3(.03,.11,.05),vec3(.09,.22,.08),tc)*(.8+.5*th);
+  float dif=max(dot(tn,uSun),0.)*(.35+.65*tc);
+  col=base*(sunC()*dif*1.3+mix(horC()*.3,zenC()*.6+.1,.6)*(.4+.6*tc)*.8);dist=tr;
+ }else if(tt>0.){
+  vec3 p=ro+rd*tt,n=nor(p,tt);
+  n=normalize(n+vec3(noise(p.xz*3.)-.5,0.,noise(p.xz*3.+7.)-.5)*.25/(1.+tt*.05));
+  col=shadeT(p,n,true);dist=tt;
+ }else if(tw<FAR){col=waterCol(ro,rd,tw);dist=tw;}
+ else{col=sky(rd);dist=800.;}
+ col=fog(col,ro,rd,dist,dith);
+ col*=1.05;col=(col*(2.51*col+.03))/(col*(2.43*col+.59)+.14);
+ col=pow(clamp(col,0.,1.),vec3(.4545));
+ col*=1.-.35*dot(uv,uv);col+=(dith-.5)/255.;
+ O=vec4(col,1.);}
+</script>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),hint=$('hint');
+const gl=cv.getContext('webgl2',{antialias:false,powerPreference:'high-performance'});
+if(!gl){$('ht').textContent='This scene needs WebGL2.';throw 0}
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);
+ if(!gl.getShaderParameter(o,gl.COMPILE_STATUS)){const m=gl.getShaderInfoLog(o);$('ht').textContent=m;throw m}return o}
+const pr=gl.createProgram();
+gl.attachShader(pr,sh(gl.VERTEX_SHADER,'#version 300 es\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}'));
+gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,$('fs').textContent.trim()));
+gl.linkProgram(pr);gl.useProgram(pr);
+const U={};['uRes','uAng','uPos','uSun','uTime','uWade','uFar','uFogN','uWQ','uTR','uGr','uSh','uCl'].forEach(n=>U[n]=gl.getUniformLocation(pr,n));
+// terrain on the CPU, mirrors the shader exactly
+const imul=Math.imul;
+function hsh(ix,iy){let x=(imul(ix,1597334673)^imul(iy,3812015801))>>>0;x=(x^(x>>>15))>>>0;x=imul(x,2246822519)>>>0;x=(x^(x>>>13))>>>0;x=imul(x,3266489917)>>>0;x=(x^(x>>>16))>>>0;return(x>>>8)/16777216}
+function noise(x,y){const ix=Math.floor(x),iy=Math.floor(y);let fx=x-ix,fy=y-iy;fx=fx*fx*(3-2*fx);fy=fy*fy*(3-2*fy);
+ const a=hsh(ix,iy),b=hsh(ix+1,iy),c=hsh(ix,iy+1),d=hsh(ix+1,iy+1);const u=a+(b-a)*fx,v=c+(d-c)*fx;return u+(v-u)*fy}
+function fbm(x,y,n){let s=0,a=.5;for(let i=0;i<n;i++){s+=a*noise(x,y);const nx=(.8*x-.6*y)*2.03+17.1,ny=(.6*x+.8*y)*2.03+17.1;x=nx;y=ny;a*=.5}return s/(1-Math.pow(.5,n))}
+const ss=(a,b,x)=>{const t=Math.min(Math.max((x-a)/(b-a),0),1);return t*t*(3-2*t)};
+function H(x,z){
+ const base=fbm(x*.0024,z*.0024,4);
+ let low=(base-.43)*60+fbm(x*.02,z*.02,3)*3-1.5;
+ const m=ss(.47,.62,fbm(x*.0008+5.2,z*.0008+1.3,3));
+ const rv=Math.abs(fbm(x*.0022+3.7,z*.0022+8.1,2)-.5);
+ const river=(1-ss(0,.014,rv))*(1-m);
+ low+=(Math.min(low,-1)-low)*river;
+ const r=1-Math.abs(2*fbm(x*.0035+9.1,z*.0035+9.1,5)-1),j=1-Math.abs(2*fbm(x*.012+4.3,z*.012+4.3,3)-1);
+ return low+m*(Math.pow(r,1.3)*165+20+Math.pow(j,3)*38*r)}
+// state
+let yaw=0,pitch=-.05,px=0,pz=0,vx=0,vz=0,ey=0,tod=-.5,bob=0,wade=0,time=0;
+for(let k=0;k<600;k++){const a=k*2.4,r=k*12,x=Math.cos(a)*r,z=Math.sin(a)*r,h=H(x,z);if(h>2&&h<14){px=x;pz=z;break}}
+ey=H(px,pz)+1.7;
+const keys={};let joy={x:0,y:0},started=false;
+addEventListener('keydown',e=>{keys[e.code]=1;if(e.code=='KeyT')tod+=.7;if(e.code=='KeyM'&&ac)ac.state=='running'?ac.suspend():ac.resume()});
+addEventListener('keyup',e=>keys[e.code]=0);
+addEventListener('mousemove',e=>{if(document.pointerLockElement){yaw-=e.movementX*.0022;pitch=Math.max(-1.3,Math.min(1.3,pitch-e.movementY*.0022))}});
+function begin(){if(!started){started=true;hint.style.opacity=0;audio()}}
+cv.addEventListener('click',()=>{if(!('ontouchstart' in window))cv.requestPointerLock();begin()});
+let tJ=null,tL=null,oj={x:0,y:0},ol={x:0,y:0};
+cv.addEventListener('touchstart',e=>{e.preventDefault();begin();for(const t of e.changedTouches){if(t.clientX<innerWidth/2){tJ=t.identifier;oj={x:t.clientX,y:t.clientY}}else{tL=t.identifier;ol={x:t.clientX,y:t.clientY}}}},{passive:false});
+cv.addEventListener('touchmove',e=>{e.preventDefault();for(const t of e.changedTouches){
+ if(t.identifier==tJ)joy={x:Math.max(-1,Math.min(1,(t.clientX-oj.x)/50)),y:Math.max(-1,Math.min(1,(t.clientY-oj.y)/50))};
+ if(t.identifier==tL){yaw-=(t.clientX-ol.x)*.005;pitch=Math.max(-1.3,Math.min(1.3,pitch-(t.clientY-ol.y)*.005));ol={x:t.clientX,y:t.clientY}}}},{passive:false});
+cv.addEventListener('touchend',e=>{for(const t of e.changedTouches){if(t.identifier==tJ){tJ=null;joy={x:0,y:0}}if(t.identifier==tL)tL=null}});
+// wind
+let ac=null;
+function audio(){try{ac=new AudioContext();const n=ac.sampleRate*3,b=ac.createBuffer(1,n,ac.sampleRate),d=b.getChannelData(0);let l=0;
+ for(let i=0;i<n;i++){l=(l+.02*(Math.random()*2-1))/1.02;d[i]=l*3.5}
+ const s=ac.createBufferSource();s.buffer=b;s.loop=true;const f=ac.createBiquadFilter();f.type='lowpass';f.frequency.value=450;
+ const g=ac.createGain();g.gain.value=.5;const o=ac.createOscillator();o.frequency.value=.07;const og=ac.createGain();og.gain.value=250;
+ o.connect(og);og.connect(f.frequency);s.connect(f);f.connect(g);g.connect(ac.destination);s.start();o.start()}catch(e){}}
+// loop
+let scale=.3,acc=0,fc=0,good=0,last=performance.now();
+function resize(){const d=Math.min(devicePixelRatio||1,2),w=Math.max(2,innerWidth*d*scale|0),h=Math.max(2,innerHeight*d*scale|0);
+ if(cv.width!=w||cv.height!=h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h)}}
+addEventListener('resize',resize);resize();
+const SC=[.3,.4,.55,.7,.85,1],FN=[0,8,16,24],TRG=[0,70,130,200];
+const PRE={Potato:{res:0,auto:1,far:350,fog:0,water:0,trees:1,grass:0,shadows:0,clouds:0},Medium:{res:2,auto:1,far:600,fog:1,water:1,trees:2,grass:1,shadows:0,clouds:1},High:{res:3,auto:1,far:850,fog:2,water:2,trees:2,grass:1,shadows:1,clouds:1},Ultra:{res:5,auto:0,far:1100,fog:3,water:2,trees:3,grass:1,shadows:1,clouds:1}};
+const DEF=[['res','Resolution','s',['30%','40%','55%','70%','85%','100%']],['auto','Auto-lower if slow','c'],['far','View distance','r'],['fog','Volumetric light','s',['Off','Low','High','Ultra']],['water','Water','s',['Flat','Ripples','Reflections']],['trees','Tree distance','s',['Off','Near','Far','Max']],['grass','Grass & flowers','c'],['shadows','Terrain shadows','c'],['clouds','Clouds','c']];
+let S={...PRE.Potato};const pn=$('pn'),key=()=>JSON.stringify(S);
+function mark(){pn.querySelectorAll('[data-p]').forEach(b=>b.className=JSON.stringify(PRE[b.dataset.p])==key()?'on':'')}
+function build(){let h='<h2>Settings</h2><div class="pr">'+Object.keys(PRE).map(k=>`<button data-p='${k}'>${k}</button>`).join('')+'</div>';
+ for(const[k,l,t,o]of DEF)h+=`<label>${l}`+(t=='s'?`<select data-k='${k}'>${o.map((x,i)=>`<option value='${i}'${S[k]==i?' selected':''}>${x}</option>`).join('')}</select>`:t=='c'?`<input type='checkbox' data-k='${k}'${S[k]?' checked':''}>`:`<input type='range' min='250' max='1100' step='50' value='${S[k]}' data-k='${k}'>`)+'</label>';
+ pn.innerHTML=h;mark()}
+pn.addEventListener('input',e=>{const k=e.target.dataset.k;if(!k)return;S[k]=e.target.type=='checkbox'?+e.target.checked:+e.target.value;if(k=='res'){scale=SC[S.res];resize()}mark()});
+pn.addEventListener('click',e=>{const p=e.target.dataset.p;if(p){S={...PRE[p]};scale=SC[S.res];resize();build()}});
+$('gb').onclick=()=>{pn.hidden=!pn.hidden;if(!pn.hidden){document.exitPointerLock&&document.exitPointerLock();begin()}};
+build();
+function frame(now){
+ const dt=Math.min((now-last)/1000,.05);last=now;time+=dt;tod+=dt*.02;
+ acc+=dt;fc++;
+ if(acc>1.2){const f=fc/acc;if(S.auto&&f<40&&scale>.25){scale*=.88;good=0;resize()}else if(S.auto&&f>57){if(++good>=3&&scale<SC[S.res]){scale=Math.min(SC[S.res],scale*1.1);good=0;resize()}}else good=0;acc=fc=0}
+ let mx=(keys.KeyD?1:0)-(keys.KeyA?1:0)+joy.x,mz=(keys.KeyW?1:0)-(keys.KeyS?1:0)-joy.y;
+ const ml=Math.hypot(mx,mz);if(ml>1){mx/=ml;mz/=ml}
+ const g0=H(px,pz),sp=(keys.ShiftLeft||keys.ShiftRight?9:4.6)*(g0<-.1?.55:1);
+ const s=Math.sin(yaw),c=Math.cos(yaw);
+ const tx=(s*mz-c*mx)*sp,tz=(c*mz+s*mx)*sp,k=Math.min(1,dt*8);
+ vx+=(tx-vx)*k;vz+=(tz-vz)*k;
+ const nx=px+vx*dt,nz=pz+vz*dt,mv=Math.hypot(vx,vz)*dt+1e-6;
+ const hx=H(nx,pz),hz=H(px,nz);
+ if(hx>-1.3&&(hx-g0)/mv<1.1)px=nx;
+ if(hz>-1.3&&(hz-g0)/mv<1.1)pz=nz;
+ const g=H(px,pz);
+ wade+=((g<-.05?1:0)-wade)*Math.min(1,dt*5);
+ bob+=Math.hypot(vx,vz)*dt*1.8;
+ const te=Math.max(g,-1.2)+1.7+Math.sin(bob)*.035*Math.min(1,Math.hypot(vx,vz)/4);
+ ey+=(te-ey)*Math.min(1,dt*12);
+ const e=.06+.5*(.5+.5*Math.sin(tod)),sx=.6*(1-e),sz=.8*(1-e),sl=Math.hypot(sx,e,sz);
+ gl.uniform2f(U.uRes,cv.width,cv.height);gl.uniform2f(U.uAng,yaw,pitch);
+ gl.uniform3f(U.uPos,px,ey,pz);gl.uniform3f(U.uSun,sx/sl,e/sl,sz/sl);
+ gl.uniform1f(U.uTime,time);gl.uniform1f(U.uWade,wade);
+ gl.uniform1f(U.uFar,S.far);gl.uniform1f(U.uFogN,FN[S.fog]);gl.uniform1f(U.uWQ,S.water);gl.uniform1f(U.uTR,TRG[S.trees]);gl.uniform1f(U.uGr,S.grass);gl.uniform1f(U.uSh,S.shadows);gl.uniform1f(U.uCl,S.clouds);
+ gl.drawArrays(gl.TRIANGLES,0,3);
+ requestAnimationFrame(frame)}
+if('ontouchstart' in window)$('ht').textContent='Drag left to walk · drag right to look';
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

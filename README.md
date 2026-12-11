@@ -4,7 +4,7 @@ An infinite, procedurally generated first -person walking simulator, rendered en
 
 Wander through lakes, rivers, forests, fields and mountains under drifting clouds, volumetric mist, light shafts and rippling water, while a slow day/night cycle passes overhead. Calm and atmospheric, in the spirit of a walking sim.
 
-![Rendering](https://img.shields.io/badge/rendering -WebGL2 -blue)
+![Rendering](https://shields.io)
 
 ## Features
 

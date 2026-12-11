@@ -76,6 +76,4 @@ The game starts on **Potato** and adjusts resolution automatically, so it remain
 └── index.html        # everything: CSS, HTML, GLSL fragment shader, and JS
 ```
 
-## License
 
-MIT  - do whatever you like with it.
